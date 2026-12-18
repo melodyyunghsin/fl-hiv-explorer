@@ -1,0 +1,17 @@
+# Virtual environment (rebuilt from requirements.txt, never committed)
+.venv/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Streamlit secrets (API keys for Stage 5). Never commit this file.
+.streamlit/secrets.toml
+
+# Claude Code local settings
+.claude/
+
+# macOS and editor clutter
+.DS_Store
+.vscode/
+.idea/
