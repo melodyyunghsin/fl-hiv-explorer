@@ -69,6 +69,70 @@ def compare_to_rest(data):
     return tested
 
 
+def get_merged(indicator):
+    """One row per Florida county, indexed by FIPS: shape + the indicator's numbers."""
+    df = load_data(DATA_PATH)
+    counties = load_counties(COUNTIES_PATH)
+
+    # Rows for the chosen indicator only (should be 67)
+    selected = df[df["Indicator"] == indicator]
+    merged = counties.merge(selected, on="FIPS", how="left")
+
+    # Stop with a clear message if the join is not exactly 67 matched counties
+    # A left join always keeps all 67 shapes, so also count rows that found no data
+    unmatched = merged["County"].isna().sum()
+    if len(merged) != 67 or unmatched > 0:
+        st.error(
+            f"County join failed: {len(merged)} rows, {unmatched} with no data "
+            "(expected 67 rows and 0 unmatched)."
+        )
+        st.stop()
+
+    # FIPS becomes the index so Plotly can match rows to shapes
+    return merged.set_index("FIPS")
+
+
+def make_map(indicator, measure):
+    """Choropleth of one measure, with unpublished counties in gray."""
+    merged = get_merged(indicator)
+    missing = merged[merged[measure].isna()]
+
+    fig_map = px.choropleth_map(
+        merged,
+        geojson=merged.geometry,
+        locations=merged.index,
+        color=measure,
+        hover_name="County",
+        hover_data={"Cases": ":,", "Rate per 100000": True, "Population": ":,"},
+        color_continuous_scale="Reds",
+        center={"lat": 27.8, "lon": -83.8},
+        zoom=4.8,
+        height=500,
+        title=f"{indicator} - {measure}",
+    )
+
+    # Counties with no published value, drawn in gray on top
+    if len(missing) > 0:
+        gray = px.choropleth_map(
+            missing,
+            geojson=missing.geometry,
+            locations=missing.index,
+            hover_name="County",
+            color_discrete_sequence=["lightgray"],
+        )
+        fig_map.add_traces(gray.data)
+
+    fig_map.update_layout(showlegend=False, margin={"l": 0, "r": 0, "t": 40, "b": 0})
+    return fig_map
+
+
+def top_counties(indicator, measure, n=TOP_N):
+    """The n counties with the highest value. Counties with no value are skipped."""
+    df = load_data(DATA_PATH)
+    selected = df[df["Indicator"] == indicator]
+    return selected.nlargest(n, measure)
+
+
 st.title("Florida HIV Data Explorer")
 
 df = load_data(DATA_PATH)
@@ -78,56 +142,15 @@ indicator = st.sidebar.selectbox("Indicator", df["Indicator"].unique())
 # Rate comes first so the map opens on a population-adjusted value
 measure = st.sidebar.radio("Measure", ["Rate per 100000", "Cases"])
 
-# Rows for the chosen indicator only (should be 67)
+# The statistics below need the chosen indicator's rows and the joined counties
 selected = df[df["Indicator"] == indicator]
-counties = load_counties(COUNTIES_PATH)
-
-# One row per Florida county: shape + the chosen indicator's numbers
-merged = counties.merge(selected, on="FIPS", how="left")
-
-# Stop with a clear message if the join is not exactly 67 matched counties
-# A left join always keeps all 67 shapes, so also count rows that found no data
-unmatched = merged["County"].isna().sum()
-if len(merged) != 67 or unmatched > 0:
-    st.error(
-        f"County join failed: {len(merged)} rows, {unmatched} with no data "
-        "(expected 67 rows and 0 unmatched)."
-    )
-    st.stop()
-
-# Map: FIPS becomes the index so Plotly can match rows to shapes
-merged = merged.set_index("FIPS")
+merged = get_merged(indicator)
 missing = merged[merged[measure].isna()]
 
-fig_map = px.choropleth_map(
-    merged,
-    geojson=merged.geometry,
-    locations=merged.index,
-    color=measure,
-    hover_name="County",
-    hover_data={"Cases": ":,", "Rate per 100000": True, "Population": ":,"},
-    color_continuous_scale="Reds",
-    center={"lat": 27.8, "lon": -83.8},
-    zoom=4.8,
-    height=500,
-    title=f"{indicator} - {measure}",
-)
-
-# Counties with no published value, drawn in gray on top
-if len(missing) > 0:
-    gray = px.choropleth_map(
-        missing,
-        geojson=missing.geometry,
-        locations=missing.index,
-        hover_name="County",
-        color_discrete_sequence=["lightgray"],
-    )
-    fig_map.add_traces(gray.data)
-
-fig_map.update_layout(showlegend=False, margin={"l": 0, "r": 0, "t": 40, "b": 0})
+fig_map = make_map(indicator, measure)
 
 # Top counties
-top = selected.nlargest(TOP_N, measure)
+top = top_counties(indicator, measure)
 fig = px.bar(
     top,
     x=measure,
