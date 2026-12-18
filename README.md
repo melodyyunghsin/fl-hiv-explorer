@@ -1,6 +1,6 @@
 # Florida HIV Data Explorer
 
-An interactive Streamlit app that maps county-level HIV surveillance data for Florida's 67 counties and flags counties whose rates are statistically higher or lower than the rest of the state.
+An interactive Streamlit app that maps county-level HIV surveillance data for Florida's 67 counties and flags counties whose rates are statistically higher or lower than the rest of the state. A chat assistant answers questions about the data by calling the app's own functions.
 
 It is for anyone who wants a quick look at how HIV diagnoses and prevalence vary across Florida, such as public health students and analysts. It is a learning project built on public CDC data, not an official public health tool.
 
@@ -11,6 +11,8 @@ It is for anyone who wants a quick look at how HIV diagnoses and prevalence vary
 
 ## What it shows
 The app includes a county map with a metric selector, a top-10 bar chart, and a map and table comparing each county with the rest of the state.
+
+At the bottom of the page, an "Ask about the data" chat box lets you ask questions in plain English, such as "Which 5 counties have the highest HIV diagnosis rate?" or "Show me a map of HIV prevalence by number of cases". The assistant can rank counties and draw maps in the chat.
 
 ## Data
 * [CDC NCHHSTP AtlasPlus](https://gis.cdc.gov/grasp/nchhstpatlas/tables.html), exported 18 December 2026, year 2024, ages 13 and older.
@@ -23,6 +25,8 @@ The app includes a county map with a metric selector, a top-10 bar chart, and a 
 * Counties are joined to boundaries on the 5-character FIPS code, with a check that all 67 match.
 * Suppressed values are kept as missing and drawn in gray; they are never filled in.
 * Each county is compared with all other tested counties using a two-proportion z-test, with Benjamini-Hochberg correction at 0.05.
+* The chat uses tool calling with the Claude API (model `claude-opus-5-5`). Claude is given descriptions of two of the app's functions, `top_counties` and `make_map`. It replies with a request to call one, the app runs the function and sends the result back, and Claude writes the answer from that result. The numbers in an answer therefore come from the dataset, not from the model's memory.
+* The API key is read from Streamlit secrets and is not in this repository.
 
 ## Limitations
 * CDC flags 2024 prevalence as based on preliminary death data.
@@ -31,6 +35,8 @@ The app includes a county map with a metric selector, a top-10 bar chart, and a 
 * The comparison group leaves out the suppressed counties, so it is not quite "the rest of Florida".
 * Rates are not adjusted for age or other demographics.
 * Statistically significant does not mean large: 60 of 67 prevalence tests are significant, mostly because populations are large.
+* The chat assistant has only two tools, so it can rank counties and draw maps but cannot look up the statistical test results (the Higher and Lower labels). It can still misread a question, so check an answer against the table before relying on it.
+* The chat is limited to 10 questions per visit to control cost, and questions typed into it are sent to Anthropic's API.
 
 ## Run it locally
 
@@ -45,4 +51,12 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The app opens in your browser at http://localhost:8501. The data files are included in the repository, so no downloads or API keys are needed.
+The app opens in your browser at http://localhost:8501. The data files are included in the repository, so the maps, chart and statistics need no downloads or API keys.
+
+The chat is optional. Without a key the page shows a note in its place. To turn it on, create a file named `.streamlit/secrets.toml` containing your own Claude API key:
+
+```toml
+ANTHROPIC_API_KEY = "your-key-here"
+```
+
+That file is listed in `.gitignore`, so it is never committed.
