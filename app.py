@@ -1,15 +1,25 @@
+import anthropic
 import geopandas as gpd
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 from statsmodels.stats.multitest import multipletests
 from statsmodels.stats.proportion import proportions_ztest
+from streamlit.errors import StreamlitSecretNotFoundError
 
 DATA_PATH = "data/atlasplus_fl_hiv_2024.csv"
 COUNTIES_PATH = "data/us_counties.geojson"
 FL_STATE_FIPS = "12"
 TOP_N = 10
 ALPHA = 0.05
+MODEL = "claude-opus-5-5"
+SYSTEM_PROMPT = (
+    "You are the assistant inside the Florida HIV Data Explorer, a Streamlit app that "
+    "maps 2024 county-level HIV diagnoses and HIV prevalence for Florida, using data "
+    "from CDC AtlasPlus. Answer questions about HIV surveillance data briefly and in "
+    "plain language. You cannot look up the app's numbers yet, so do not state figures "
+    "for specific counties; say that you cannot see the data instead."
+)
 
 st.set_page_config(page_title="Florida HIV Data Explorer", layout="wide")
 
@@ -254,3 +264,58 @@ st.dataframe(
         "p_adjusted": st.column_config.NumberColumn(format="%.2e"),
     },
 )
+
+st.subheader("Ask about the data")
+
+# Without a key the rest of the page still works; only the chat is switched off
+# Streamlit raises one error if there is no secrets file and another if the key is absent
+try:
+    api_key = st.secrets["ANTHROPIC_API_KEY"]
+except (KeyError, StreamlitSecretNotFoundError):
+    st.info("The chat is unavailable because no API key is configured.")
+    st.stop()
+
+client = anthropic.Anthropic(api_key=api_key)
+
+# The conversation survives reruns only in session_state
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+# Redraw the conversation so far
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+
+question = st.chat_input("Ask a question about Florida HIV data")
+if question:
+    st.session_state.messages.append({"role": "user", "content": question})
+    with st.chat_message("user"):
+        st.markdown(question)
+
+    with st.chat_message("assistant"):
+        try:
+            with st.spinner("Thinking..."):
+                # The API keeps no memory, so the whole conversation is sent each time
+                response = client.beta.messages.create(
+                    model=MODEL,
+                    max_tokens=16000,
+                    system=SYSTEM_PROMPT,
+                    messages=st.session_state.messages,
+                    # If a safety check declines the request, retry on another model
+                    betas=["server-side-fallback-2026-07-01"],
+                    fallbacks="default",
+                )
+        except anthropic.APIError as error:
+            st.error(f"The assistant is unavailable right now ({type(error).__name__}).")
+            st.stop()
+
+        if response.stop_reason == "refusal":
+            answer = "Sorry, I can't answer that question."
+        else:
+            # The reply is a list of blocks; keep only the text ones
+            answer = "".join(
+                block.text for block in response.content if block.type == "text"
+            )
+        st.markdown(answer)
+
+    st.session_state.messages.append({"role": "assistant", "content": answer})
