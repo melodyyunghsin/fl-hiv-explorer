@@ -7,7 +7,7 @@ It is for anyone who wants a quick look at how HIV diagnoses and prevalence vary
 ![County map of HIV diagnosis rates beside the top 10 counties](docs/Screenshot-1.png)
 ![Map and table of counties compared with the rest of Florida](docs/Screenshot-2.png)
 
-**Live app:** (add the link after deploying)
+**Live app:** (https://fl-hiv-explorer-gfr4hwqcony2pvkuuruenn.streamlit.app/)
 
 ## What it shows
 The app includes a county map with a metric selector, a top-10 bar chart, and a map and table comparing each county with the rest of the state.
@@ -37,7 +37,7 @@ The app includes a county map with a metric selector, a top-10 bar chart, and a 
 You need Python 3.12 and git.
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/melodyyunghsin/fl-hiv-explorer
 cd fl-hiv-explorer
 python3.12 -m venv .venv
 source .venv/bin/activate
