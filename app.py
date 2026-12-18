@@ -32,9 +32,7 @@ selected = df[df["Indicator"] == indicator]
 
 # Top counties
 top = selected.nlargest(TOP_N, measure)
-fig = px.bar(top, x=measure, y="County", orientation="h")
+fig = px.bar(top, x=measure, y="County", orientation="h", title=f"Top {TOP_N} Counties by {measure} for {indicator}")
+fig.update_yaxes(autorange="reversed")
 st.plotly_chart(fig)
-
-# Temporary, for checking your work. Delete before committing.
-st.write(df.dtypes.astype(str))
-st.dataframe(selected)
+st.caption(f"Data source: [CDC AtlasPlus](https://www.cdc.gov/nchhstp/atlas/index.htm) (Florida, 2024)")
