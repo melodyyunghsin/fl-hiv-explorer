@@ -13,13 +13,57 @@ FL_STATE_FIPS = "12"
 TOP_N = 10
 ALPHA = 0.05
 MODEL = "claude-opus-5-5"
+INDICATORS = ["HIV diagnoses", "HIV prevalence"]
+MEASURES = ["Rate per 100000", "Cases"]
+MAX_QUESTIONS = 10
+MAX_TOOL_ROUNDS = 5
 SYSTEM_PROMPT = (
     "You are the assistant inside the Florida HIV Data Explorer, a Streamlit app that "
-    "maps 2024 county-level HIV diagnoses and HIV prevalence for Florida, using data "
-    "from CDC AtlasPlus. Answer questions about HIV surveillance data briefly and in "
-    "plain language. You cannot look up the app's numbers yet, so do not state figures "
-    "for specific counties; say that you cannot see the data instead."
+    "maps 2024 county-level HIV diagnoses and HIV prevalence for Florida's 67 counties "
+    "(ages 13 and older), using data from CDC AtlasPlus. Use the tools to answer "
+    "questions about the data. Every number you state must come from a tool result, "
+    "never from memory. CDC withholds diagnosis counts of 1 to 4, so some counties have "
+    "no value. A map you make is shown to the user below your answer; you cannot see it. "
+    "Answer briefly and in plain language."
 )
+TOOLS = [
+    {
+        "name": "top_counties",
+        "description": (
+            "Return the Florida counties with the highest value of one measure for one "
+            "indicator, as CSV text with cases, rate and population. Use it for any "
+            "question about which counties rank highest or about their numbers."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "indicator": {"type": "string", "enum": INDICATORS},
+                "measure": {"type": "string", "enum": MEASURES},
+                "n": {"type": "integer", "description": "How many counties, from 1 to 67."},
+            },
+            "required": ["indicator", "measure", "n"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "make_map",
+        "description": (
+            "Draw a county map of Florida coloured by one measure of one indicator and "
+            "show it to the user. Use it when the user asks to see a map."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "indicator": {"type": "string", "enum": INDICATORS},
+                "measure": {"type": "string", "enum": MEASURES},
+            },
+            "required": ["indicator", "measure"],
+            "additionalProperties": False,
+        },
+    },
+]
 
 st.set_page_config(page_title="Florida HIV Data Explorer", layout="wide")
 
@@ -141,6 +185,19 @@ def top_counties(indicator, measure, n=TOP_N):
     df = load_data(DATA_PATH)
     selected = df[df["Indicator"] == indicator]
     return selected.nlargest(n, measure)
+
+
+def run_tool(name, tool_input):
+    """Run the tool Claude asked for. Returns (text for Claude, figure or None)."""
+    if name == "top_counties":
+        n = max(1, min(tool_input["n"], 67))
+        top = top_counties(tool_input["indicator"], tool_input["measure"], n)
+        columns = ["County", "Cases", "Rate per 100000", "Population"]
+        return top[columns].to_csv(index=False), None
+    if name == "make_map":
+        fig = make_map(tool_input["indicator"], tool_input["measure"])
+        return "The map is now shown to the user below your answer.", fig
+    return f"Unknown tool: {name}", None
 
 
 st.title("Florida HIV Data Explorer")
@@ -277,45 +334,93 @@ except (KeyError, StreamlitSecretNotFoundError):
 
 client = anthropic.Anthropic(api_key=api_key)
 
-# The conversation survives reruns only in session_state
+# Two lists survive reruns: what Claude sees, and what the user sees
 if "messages" not in st.session_state:
     st.session_state.messages = []
+    st.session_state.shown = []
 
 # Redraw the conversation so far
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+for i, turn in enumerate(st.session_state.shown):
+    with st.chat_message(turn["role"]):
+        st.markdown(turn["text"])
+        for j, fig in enumerate(turn["figures"]):
+            st.plotly_chart(fig, key=f"chat_{i}_{j}", config={"scrollZoom": False})
+
+# The app is public, so each visitor gets a limited number of questions
+asked = sum(1 for turn in st.session_state.shown if turn["role"] == "user")
+if asked >= MAX_QUESTIONS:
+    st.info(f"This demo is limited to {MAX_QUESTIONS} questions per visit.")
+    st.stop()
 
 question = st.chat_input("Ask a question about Florida HIV data")
 if question:
+    # Remember where this question starts, so a failed call can be undone
+    start = len(st.session_state.messages)
     st.session_state.messages.append({"role": "user", "content": question})
+    st.session_state.shown.append({"role": "user", "text": question, "figures": []})
     with st.chat_message("user"):
         st.markdown(question)
 
+    figures = []
     with st.chat_message("assistant"):
         try:
             with st.spinner("Thinking..."):
-                # The API keeps no memory, so the whole conversation is sent each time
-                response = client.beta.messages.create(
-                    model=MODEL,
-                    max_tokens=16000,
-                    system=SYSTEM_PROMPT,
-                    messages=st.session_state.messages,
-                    # If a safety check declines the request, retry on another model
-                    betas=["server-side-fallback-2026-07-01"],
-                    fallbacks="default",
-                )
+                for _ in range(MAX_TOOL_ROUNDS):
+                    response = client.beta.messages.create(
+                        model=MODEL,
+                        max_tokens=16000,
+                        system=SYSTEM_PROMPT,
+                        tools=TOOLS,
+                        messages=st.session_state.messages,
+                        # If a safety check declines the request, retry on another model
+                        betas=["server-side-fallback-2026-07-01"],
+                        fallbacks="default",
+                    )
+                    # Keep the whole reply, not just its text: Claude needs its own
+                    # tool requests back to match them with the results
+                    st.session_state.messages.append(
+                        {"role": "assistant", "content": response.content}
+                    )
+                    if response.stop_reason != "tool_use":
+                        break
+
+                    # Run every tool Claude asked for and send all results back together
+                    tool_results = []
+                    for block in response.content:
+                        if block.type == "tool_use":
+                            text, fig = run_tool(block.name, block.input)
+                            if fig is not None:
+                                figures.append(fig)
+                            # The id ties this result to the request it answers
+                            tool_results.append(
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": block.id,
+                                    "content": text,
+                                }
+                            )
+                    st.session_state.messages.append(
+                        {"role": "user", "content": tool_results}
+                    )
         except anthropic.APIError as error:
+            del st.session_state.messages[start:]
             st.error(f"The assistant is unavailable right now ({type(error).__name__}).")
             st.stop()
 
         if response.stop_reason == "refusal":
+            del st.session_state.messages[start:]
             answer = "Sorry, I can't answer that question."
         else:
             # The reply is a list of blocks; keep only the text ones
             answer = "".join(
                 block.text for block in response.content if block.type == "text"
             )
-        st.markdown(answer)
+        if not answer:
+            answer = "I couldn't finish answering that."
 
-    st.session_state.messages.append({"role": "assistant", "content": answer})
+        st.markdown(answer)
+        turn_number = len(st.session_state.shown)
+        for j, fig in enumerate(figures):
+            st.plotly_chart(fig, key=f"chat_{turn_number}_{j}", config={"scrollZoom": False})
+
+    st.session_state.shown.append({"role": "assistant", "text": answer, "figures": figures})
