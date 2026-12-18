@@ -2,11 +2,14 @@ import geopandas as gpd
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from statsmodels.stats.multitest import multipletests
+from statsmodels.stats.proportion import proportions_ztest
 
 DATA_PATH = "data/atlasplus_fl_hiv_2024.csv"
 COUNTIES_PATH = "data/us_counties.geojson"
 FL_STATE_FIPS = "12"
 TOP_N = 10
+ALPHA = 0.05
 
 st.set_page_config(page_title="Florida HIV Data Explorer", layout="wide")
 
@@ -32,6 +35,38 @@ def load_counties(path):
     # 2-digit state code + 3-digit county code = the 5-character FIPS in the CSV
     gdf["FIPS"] = gdf["STATE"] + gdf["COUNTY"]
     return gdf[["FIPS", "geometry"]]
+
+
+def compare_to_rest(data):
+    """Test each county's proportion against all other tested counties combined."""
+    # Counties with a suppressed count cannot be tested
+    tested = data.dropna(subset=["Cases"]).copy()
+    total_cases = tested["Cases"].sum()
+    total_pop = tested["Population"].sum()
+
+    z_scores = []
+    p_values = []
+    for cases, pop in zip(tested["Cases"], tested["Population"]):
+        # First value is this county, second is the rest of the state
+        z, p = proportions_ztest(
+            count=[cases, total_cases - cases],
+            nobs=[pop, total_pop - pop],
+        )
+        z_scores.append(z)
+        p_values.append(p)
+
+    tested["z"] = z_scores
+    tested["p_value"] = p_values
+
+    # Benjamini-Hochberg correction across all the tests
+    reject, p_adjusted, _, _ = multipletests(tested["p_value"], alpha=ALPHA, method="fdr_bh")
+    tested["p_adjusted"] = p_adjusted
+
+    # Label each county
+    tested["Result"] = "Not significant"
+    tested.loc[reject & (tested["z"] > 0), "Result"] = "Higher"
+    tested.loc[reject & (tested["z"] < 0), "Result"] = "Lower"
+    return tested
 
 
 st.title("Florida HIV Data Explorer")
@@ -105,7 +140,7 @@ fig.update_yaxes(autorange="reversed")
 col_map, col_chart = st.columns([3, 2])
 
 with col_map:
-    st.plotly_chart(fig_map)
+    st.plotly_chart(fig_map, config={"scrollZoom": False})
     if len(missing) > 0:
         st.caption(
             f"Gray: {len(missing)} counties with no published value. CDC withholds "
@@ -118,4 +153,81 @@ with col_map:
 with col_chart:
     st.plotly_chart(fig)
 
-st.caption("Data source: [CDC AtlasPlus](https://gis.cdc.gov/grasp/nchhstpatlas/tables.html) (Florida, 2024, ages 13 and older)")
+st.caption(
+    "Data source: [CDC AtlasPlus](https://gis.cdc.gov/grasp/nchhstpatlas/tables.html) "
+    "(Florida, 2024, ages 13 and older)"
+)
+
+st.subheader("Counties compared with the rest of Florida")
+
+results = compare_to_rest(selected)
+
+# Every county gets a label, including the ones that could not be tested
+result_map = merged.join(results.set_index("FIPS")[["z", "p_adjusted", "Result"]])
+result_map["Result"] = result_map["Result"].fillna("Not tested")
+
+fig_result = px.choropleth_map(
+    result_map,
+    geojson=result_map.geometry,
+    locations=result_map.index,
+    color="Result",
+    color_discrete_map={
+        "Higher": "#d73027",
+        "Lower": "#4575b4",
+        "Not significant": "#ffffbf",
+        "Not tested": "lightgray",
+    },
+    category_orders={"Result": ["Higher", "Lower", "Not significant", "Not tested"]},
+    hover_name="County",
+    hover_data={"Cases": ":,", "Rate per 100000": True, "z": ":.2f", "p_adjusted": ":.3g"},
+    center={"lat": 27.8, "lon": -83.8},
+    zoom=4.8,
+    height=500,
+    title=f"{indicator}: each county vs the rest of Florida",
+)
+fig_result.update_layout(margin={"l": 0, "r": 0, "t": 40, "b": 0})
+
+# Say how many counties were left out, or that none were
+untested = len(result_map) - len(results)
+if untested > 0:
+    untested_note = (
+        f"{untested} counties could not be tested because CDC suppressed their counts."
+    )
+else:
+    untested_note = "All 67 counties were tested."
+
+col_result, col_notes = st.columns([3, 2])
+
+with col_result:
+    st.plotly_chart(fig_result, config={"scrollZoom": False})
+
+with col_notes:
+    st.markdown(
+        f"""
+**How to read this map**
+
+- Each county is compared with all other tested counties combined, using a
+  two-proportion z-test on cases and population.
+- The p-values are adjusted with the Benjamini-Hochberg method, and a county
+  is labelled Higher or Lower when its adjusted p-value is below {ALPHA}.
+- {untested_note}
+"""
+    )
+
+table_columns = [
+    "County",
+    "Cases",
+    "Population",
+    "Rate per 100000",
+    "z",
+    "p_adjusted",
+    "Result",
+]
+st.dataframe(
+    results[table_columns].sort_values("z", ascending=False),
+    hide_index=True,
+    column_config={
+        "z": st.column_config.NumberColumn(format="%.2f"),
+        "p_adjusted": st.column_config.NumberColumn(format="%.2e"),
+    },
+)
